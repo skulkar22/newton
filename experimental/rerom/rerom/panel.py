@@ -571,7 +571,7 @@ def rigid_free_project(Kr, R, Mr):
 # Newton scene
 # ----------------------------------------------------------------------------------------------
 def modal_damping(Mr, Kr, zeta):
-    """Uniform modal damping in reduced coordinates, zero on the six rigid modes (as in the panel example)."""
+    """Uniform modal damping in reduced coordinates, zero on the six rigid modes (as in the fixed-basis panel example)."""
     import scipy.linalg as la
 
     w, V = la.eigh(Kr, Mr)
@@ -727,7 +727,7 @@ class GroundedScene(PanelScene):
     elastic eigenvalues, see notes/v2_wp4_panel.md), while the clamped tangent is positive definite.
     The rigid mass properties and the linear/angular coupling integrals are exact from the consistent
     mass M (as ModalGeneratorFEM computes them); no sample_mass (no centrifugal/quadratic integrals),
-    as in the static panel example."""
+    as in the panel static example."""
 
     def __init__(
         self,
