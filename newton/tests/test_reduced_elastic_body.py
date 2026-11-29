@@ -5953,6 +5953,7 @@ def _elastic_contact_vertex_probe(
     elastic_joint: wp.array[wp.int32],
     elastic_mode_count: wp.array[wp.int32],
     joint_q_start: wp.array[wp.int32],
+    max_mode_count: int,
     vertex_local: wp.array[wp.vec3],
     vertex_solver: wp.array[wp.vec3],
     vertex_solver_prev: wp.array[wp.vec3],
@@ -5962,13 +5963,13 @@ def _elastic_contact_vertex_probe(
 ):
     vertex = wp.tid()
     vertex_local[vertex] = eval_elastic_vertex_local(
-        vertex, vertex_rest[vertex], vertex_phi, joint_q, 7, mode_count, mode_count
+        vertex, vertex_rest[vertex], vertex_phi, joint_q, 7, mode_count, max_mode_count
     )
     vertex_local_prev[vertex] = eval_elastic_vertex_local(
-        vertex, vertex_rest[vertex], vertex_phi, joint_q_prev, 7, mode_count, mode_count
+        vertex, vertex_rest[vertex], vertex_phi, joint_q_prev, 7, mode_count, max_mode_count
     )
     pair, pair_prev = eval_elastic_vertex_local_pair(
-        vertex, vertex_rest[vertex], vertex_phi, joint_q, joint_q_prev, 7, mode_count, mode_count
+        vertex, vertex_rest[vertex], vertex_phi, joint_q, joint_q_prev, 7, mode_count, max_mode_count
     )
     vertex_pair[vertex] = pair
     vertex_pair_prev[vertex] = pair_prev
@@ -5987,28 +5988,19 @@ def _elastic_contact_vertex_probe(
         joint_q_start,
         vertex_rest,
         vertex_phi,
-        mode_count,
+        max_mode_count,
     )
     vertex_solver[vertex] = now
     vertex_solver_prev[vertex] = previous
 
 
-def test_elastic_contact_vertex_accumulation(test, device):
-    """Round the deformed contact vertex of a reduced elastic shape once, not once per mode.
+def _elastic_contact_vertex_probe_run(device, rest, phi, joint_q, joint_q_prev, mode_count):
+    """Evaluate the contact vertices of one body with ``mode_count`` of the ``phi.shape[1]`` stored modes.
 
-    The vertices lie 1 to 3 m from the body origin, as the joint anchors of
-    test_elastic_endpoint_anchor_accumulation, with 300 modes. The contact evaluation of the solver
-    returns the same vertex as contact detection, and the evaluation for two sets of modal coordinates
-    returns each vertex of the evaluation for one set.
+    Checks that the solver's contact evaluation and the evaluation for two sets of modal coordinates return
+    exactly the vertices of the single evaluation, and returns the current and previous vertices.
     """
-    rng = np.random.default_rng(11)
-    vertex_count, mode_count = 96, 300
-    rest = (rng.uniform(1.0, 3.0, (vertex_count, 3)) * rng.choice([-1.0, 1.0], (vertex_count, 3))).astype(np.float32)
-    phi = rng.uniform(-1.0, 1.0, (vertex_count, mode_count, 3)).astype(np.float32)
-    joint_q = np.zeros(7 + mode_count, dtype=np.float32)
-    joint_q[7:] = 1.0e-4 * rng.uniform(-1.0, 1.0, mode_count)
-    joint_q_prev = np.zeros(7 + mode_count, dtype=np.float32)
-    joint_q_prev[7:] = 1.0e-4 * rng.uniform(-1.0, 1.0, mode_count)
+    vertex_count, max_mode_count = phi.shape[0], phi.shape[1]
     identity = np.array([[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]], dtype=np.float32)
     vertices, solver_now, solver_prev, vertices_prev, pair, pair_prev = (
         wp.zeros(vertex_count, dtype=wp.vec3, device=device) for _ in range(6)
@@ -6027,31 +6019,64 @@ def test_elastic_contact_vertex_accumulation(test, device):
             wp.array([0], dtype=wp.int32, device=device),
             wp.array([mode_count], dtype=wp.int32, device=device),
             wp.array([0], dtype=wp.int32, device=device),
+            max_mode_count,
         ],
         outputs=[vertices, solver_now, solver_prev, vertices_prev, pair, pair_prev],
         device=device,
     )
-    reference = rest.astype(np.float64) + np.einsum("vmc,m->vc", phi.astype(np.float64), joint_q[7:].astype(np.float64))
-    per_mode = rest.copy()
-    for mode in range(mode_count):
-        per_mode = per_mode + phi[:, mode] * joint_q[7 + mode]
-    spacing = np.spacing(np.abs(reference).astype(np.float32)).astype(np.float64)
-    error = np.abs(vertices.numpy().astype(np.float64) - reference) / spacing
-    error_per_mode = np.abs(per_mode.astype(np.float64) - reference) / spacing
-    test.assertLess(float(np.max(error)), 0.55)
-    test.assertGreater(float(np.max(error_per_mode)), 2.0)
-    test.assertTrue(np.all(error <= np.maximum(error_per_mode, 0.55)))
     # Contact detection and the contact evaluation of the solver see the same vertex, for the current and
     # the previous modal coordinates.
     np.testing.assert_array_equal(solver_now.numpy(), vertices.numpy())
     np.testing.assert_array_equal(solver_prev.numpy(), vertices_prev.numpy())
     np.testing.assert_array_equal(pair.numpy(), vertices.numpy())
     np.testing.assert_array_equal(pair_prev.numpy(), vertices_prev.numpy())
-    reference_prev = rest.astype(np.float64) + np.einsum(
-        "vmc,m->vc", phi.astype(np.float64), joint_q_prev[7:].astype(np.float64)
-    )
-    spacing_prev = np.spacing(np.abs(reference_prev).astype(np.float32)).astype(np.float64)
-    test.assertLess(float(np.max(np.abs(solver_prev.numpy().astype(np.float64) - reference_prev) / spacing_prev)), 0.55)
+    return vertices.numpy(), vertices_prev.numpy()
+
+
+def _elastic_contact_vertex_spacing_error(vertices, rest, phi, modal_q):
+    """Return the distance of float32 vertices from the float64 sum ``rest + phi q`` in float32 spacings."""
+    reference = rest.astype(np.float64) + np.einsum("vmc,m->vc", phi.astype(np.float64), modal_q.astype(np.float64))
+    spacing = np.spacing(np.abs(reference).astype(np.float32)).astype(np.float64)
+    return np.abs(vertices.astype(np.float64) - reference) / spacing
+
+
+def test_elastic_contact_vertex_accumulation(test, device):
+    """Round the deformed contact vertex of a reduced elastic shape once, not once per mode.
+
+    The vertices lie 1 to 3 m from the body origin, as the joint anchors of
+    test_elastic_endpoint_anchor_accumulation, with 300 modes. The contact evaluation of the solver
+    returns the same vertex as contact detection, and the evaluation for two sets of modal coordinates
+    returns each vertex of the evaluation for one set. A body that uses 257 of 300 stored modes reads
+    its own modes only, at the stored stride.
+    """
+    rng = np.random.default_rng(11)
+    vertex_count, mode_count = 96, 300
+    rest = (rng.uniform(1.0, 3.0, (vertex_count, 3)) * rng.choice([-1.0, 1.0], (vertex_count, 3))).astype(np.float32)
+    phi = rng.uniform(-1.0, 1.0, (vertex_count, mode_count, 3)).astype(np.float32)
+    joint_q = np.zeros(7 + mode_count, dtype=np.float32)
+    joint_q[7:] = 1.0e-4 * rng.uniform(-1.0, 1.0, mode_count)
+    joint_q_prev = np.zeros(7 + mode_count, dtype=np.float32)
+    joint_q_prev[7:] = 1.0e-4 * rng.uniform(-1.0, 1.0, mode_count)
+    vertices, vertices_prev = _elastic_contact_vertex_probe_run(device, rest, phi, joint_q, joint_q_prev, mode_count)
+    error = _elastic_contact_vertex_spacing_error(vertices, rest, phi, joint_q[7:])
+    per_mode = rest.copy()
+    for mode in range(mode_count):
+        per_mode = per_mode + phi[:, mode] * joint_q[7 + mode]
+    error_per_mode = _elastic_contact_vertex_spacing_error(per_mode, rest, phi, joint_q[7:])
+    test.assertLess(float(np.max(error)), 0.55)
+    test.assertGreater(float(np.max(error_per_mode)), 2.0)
+    test.assertTrue(np.all(error <= np.maximum(error_per_mode, 0.55)))
+    error_prev = _elastic_contact_vertex_spacing_error(vertices_prev, rest, phi, joint_q_prev[7:])
+    test.assertLess(float(np.max(error_prev)), 0.55)
+
+    # Fewer modes than stored: the stored values of the unused modes and the unused coordinates are nonzero,
+    # so reading them, or reading at a stride of the used mode count, moves the vertices by many spacings.
+    used = 257
+    vertices, vertices_prev = _elastic_contact_vertex_probe_run(device, rest, phi, joint_q, joint_q_prev, used)
+    error = _elastic_contact_vertex_spacing_error(vertices, rest, phi[:, :used], joint_q[7 : 7 + used])
+    error_prev = _elastic_contact_vertex_spacing_error(vertices_prev, rest, phi[:, :used], joint_q_prev[7 : 7 + used])
+    test.assertLess(float(np.max(error)), 0.55)
+    test.assertLess(float(np.max(error_prev)), 0.55)
 
 
 def test_elastic_endpoint_anchor_accumulation(test, device):

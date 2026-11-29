@@ -1357,12 +1357,12 @@ def eval_elastic_vertex_local_pair(
     mode_q_start: int,
     mode_count: int,
     max_mode_count: int,
-):
+) -> tuple[wp.vec3, wp.vec3]:
     """Return a vertex of a reduced elastic shape in body coordinates [m] for two sets of modal coordinates.
 
-    Each result equals :func:`eval_elastic_vertex_local` with the same coordinates: per set, the modal
-    displacement is summed in the same order and added to the rest position once. Each mode shape value is
-    read once for both sets.
+    Returns the vertex for ``joint_q_a`` first and the vertex for ``joint_q_b`` second. Each equals
+    :func:`eval_elastic_vertex_local` with the same coordinates: per set, the modal displacement is summed in
+    the same order and added to the rest position once. Each mode shape value is read once for both sets.
     """
     displacement_a = wp.vec3(0.0, 0.0, 0.0)
     displacement_b = wp.vec3(0.0, 0.0, 0.0)
