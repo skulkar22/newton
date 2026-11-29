@@ -31,7 +31,11 @@ from typing import Any
 import warp as wp
 
 from newton._src.core.types import MAXVAL
-from newton._src.geometry.kernels import eval_elastic_vertex_local, triangle_closest_point
+from newton._src.geometry.kernels import (
+    eval_elastic_vertex_local,
+    eval_elastic_vertex_local_pair,
+    triangle_closest_point,
+)
 from newton._src.math import orthonormal_basis, quat_velocity
 from newton._src.sim import JointType
 from newton._src.sim.contacts import contact_surface_point, contact_surface_separation
@@ -2299,21 +2303,13 @@ def evaluate_contact_point_world(
             owner_joint = elastic_joint[elastic_index]
             mode_q_start = joint_q_start[owner_joint] + 7
             mode_count = elastic_mode_count[elastic_index]
-            # The same evaluation as contact detection, so that both see one deformed vertex.
-            vertex_rest = elastic_shape_vertex_local[elastic_sample]
-            local_now = eval_elastic_vertex_local(
+            # The same evaluation as contact detection, so that both see one deformed vertex; one pass over
+            # the mode shape values for the current and the previous coordinates.
+            local_now, local_prev = eval_elastic_vertex_local_pair(
                 elastic_sample,
-                vertex_rest,
+                elastic_shape_vertex_local[elastic_sample],
                 elastic_shape_vertex_phi,
                 joint_q,
-                mode_q_start,
-                mode_count,
-                elastic_max_mode_count,
-            )
-            local_prev = eval_elastic_vertex_local(
-                elastic_sample,
-                vertex_rest,
-                elastic_shape_vertex_phi,
                 joint_q_prev,
                 mode_q_start,
                 mode_count,

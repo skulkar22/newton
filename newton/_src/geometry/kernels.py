@@ -1347,6 +1347,33 @@ def eval_elastic_vertex_local(
     return vertex_rest + displacement
 
 
+@wp.func
+def eval_elastic_vertex_local_pair(
+    vertex_index: int,
+    vertex_rest: wp.vec3,
+    vertex_phi: wp.array[wp.vec3],
+    joint_q_a: wp.array[float],
+    joint_q_b: wp.array[float],
+    mode_q_start: int,
+    mode_count: int,
+    max_mode_count: int,
+):
+    """Return a vertex of a reduced elastic shape in body coordinates [m] for two sets of modal coordinates.
+
+    Each result equals :func:`eval_elastic_vertex_local` with the same coordinates: per set, the modal
+    displacement is summed in the same order and added to the rest position once. Each mode shape value is
+    read once for both sets.
+    """
+    displacement_a = wp.vec3(0.0, 0.0, 0.0)
+    displacement_b = wp.vec3(0.0, 0.0, 0.0)
+    for mode in range(max_mode_count):
+        if mode < mode_count:
+            phi = vertex_phi[vertex_index * max_mode_count + mode]
+            displacement_a = displacement_a + phi * joint_q_a[mode_q_start + mode]
+            displacement_b = displacement_b + phi * joint_q_b[mode_q_start + mode]
+    return vertex_rest + displacement_a, vertex_rest + displacement_b
+
+
 @wp.kernel
 def create_elastic_shape_contacts(
     body_q: wp.array[wp.transform],

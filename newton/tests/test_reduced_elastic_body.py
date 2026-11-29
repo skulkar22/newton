@@ -12,7 +12,7 @@ import numpy as np
 import warp as wp
 
 import newton
-from newton._src.geometry.kernels import eval_elastic_vertex_local
+from newton._src.geometry.kernels import eval_elastic_vertex_local, eval_elastic_vertex_local_pair
 from newton._src.sim.modal import _estimate_sample_psi, _reduced_inertia_from_pairs
 from newton._src.solvers.vbd.joint_coordinates import eval_elastic_endpoint_xform
 from newton._src.solvers.vbd.reduced_elastic_kernels import (
@@ -5956,11 +5956,22 @@ def _elastic_contact_vertex_probe(
     vertex_local: wp.array[wp.vec3],
     vertex_solver: wp.array[wp.vec3],
     vertex_solver_prev: wp.array[wp.vec3],
+    vertex_local_prev: wp.array[wp.vec3],
+    vertex_pair: wp.array[wp.vec3],
+    vertex_pair_prev: wp.array[wp.vec3],
 ):
     vertex = wp.tid()
     vertex_local[vertex] = eval_elastic_vertex_local(
         vertex, vertex_rest[vertex], vertex_phi, joint_q, 7, mode_count, mode_count
     )
+    vertex_local_prev[vertex] = eval_elastic_vertex_local(
+        vertex, vertex_rest[vertex], vertex_phi, joint_q_prev, 7, mode_count, mode_count
+    )
+    pair, pair_prev = eval_elastic_vertex_local_pair(
+        vertex, vertex_rest[vertex], vertex_phi, joint_q, joint_q_prev, 7, mode_count, mode_count
+    )
+    vertex_pair[vertex] = pair
+    vertex_pair_prev[vertex] = pair_prev
     # The contact evaluation of the solver, for a body at the origin: the body-local vertex again.
     now, previous = evaluate_contact_point_world(
         0,
@@ -5987,7 +5998,8 @@ def test_elastic_contact_vertex_accumulation(test, device):
 
     The vertices lie 1 to 3 m from the body origin, as the joint anchors of
     test_elastic_endpoint_anchor_accumulation, with 300 modes. The contact evaluation of the solver
-    returns the same vertex as contact detection.
+    returns the same vertex as contact detection, and the evaluation for two sets of modal coordinates
+    returns each vertex of the evaluation for one set.
     """
     rng = np.random.default_rng(11)
     vertex_count, mode_count = 96, 300
@@ -5998,7 +6010,9 @@ def test_elastic_contact_vertex_accumulation(test, device):
     joint_q_prev = np.zeros(7 + mode_count, dtype=np.float32)
     joint_q_prev[7:] = 1.0e-4 * rng.uniform(-1.0, 1.0, mode_count)
     identity = np.array([[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]], dtype=np.float32)
-    vertices, solver_now, solver_prev = (wp.zeros(vertex_count, dtype=wp.vec3, device=device) for _ in range(3))
+    vertices, solver_now, solver_prev, vertices_prev, pair, pair_prev = (
+        wp.zeros(vertex_count, dtype=wp.vec3, device=device) for _ in range(6)
+    )
     wp.launch(
         _elastic_contact_vertex_probe,
         dim=vertex_count,
@@ -6014,7 +6028,7 @@ def test_elastic_contact_vertex_accumulation(test, device):
             wp.array([mode_count], dtype=wp.int32, device=device),
             wp.array([0], dtype=wp.int32, device=device),
         ],
-        outputs=[vertices, solver_now, solver_prev],
+        outputs=[vertices, solver_now, solver_prev, vertices_prev, pair, pair_prev],
         device=device,
     )
     reference = rest.astype(np.float64) + np.einsum("vmc,m->vc", phi.astype(np.float64), joint_q[7:].astype(np.float64))
@@ -6030,6 +6044,9 @@ def test_elastic_contact_vertex_accumulation(test, device):
     # Contact detection and the contact evaluation of the solver see the same vertex, for the current and
     # the previous modal coordinates.
     np.testing.assert_array_equal(solver_now.numpy(), vertices.numpy())
+    np.testing.assert_array_equal(solver_prev.numpy(), vertices_prev.numpy())
+    np.testing.assert_array_equal(pair.numpy(), vertices.numpy())
+    np.testing.assert_array_equal(pair_prev.numpy(), vertices_prev.numpy())
     reference_prev = rest.astype(np.float64) + np.einsum(
         "vmc,m->vc", phi.astype(np.float64), joint_q_prev[7:].astype(np.float64)
     )
